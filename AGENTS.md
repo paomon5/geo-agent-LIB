@@ -1,324 +1,107 @@
-# AI Agent Guide — geo-agent-template
+# Guía para agentes de IA — geo-agent-LIB
 
-## Repo relationship
+Contexto para asistentes de programación (Claude Code, Codex, Roo…) que
+trabajen en este repositorio. La documentación para personas está en
+[`docs/`](docs/) y empieza en el [README](README.md).
 
-This is a **template repo** for creating geo-agent map applications. The core library lives at [boettiger-lab/geo-agent](https://github.com/boettiger-lab/geo-agent) and is loaded from CDN — you never modify it here.
+## Qué es este repo
 
-| Repo | Purpose |
-|---|---|
-| `geo-agent` | Core library (map, chat, agent, tools). Source of truth for all functionality. |
-| `geo-agent-template` | Starter template. Users fork this and configure three files for their dataset. |
+App de [geo-agent](https://github.com/boettiger-lab/geo-agent) para
+ecosistemas y biodiversidad de Colombia. **Solo contiene configuración**: la
+librería (mapa, chat, agente) se carga desde jsDelivr.
 
-**Full docs:** [boettiger-lab.github.io/geo-agent](https://boettiger-lab.github.io/geo-agent/)
-— includes the complete configuration reference, deployment guide, and agent loop internals.
+| Repo | Rol | ¿Se edita aquí? |
+|---|---|---|
+| `geo-agent-LIB` (este) | Configuración: capas, prompt, modelos, versión del core | Sí |
+| `boettiger-lab/geo-agent` | Librería core (JS) | **No**. Es upstream; se consume por CDN |
+| `PEM-Humboldt/local-mcp-server` | Servidor MCP: SQL DuckDB sobre parquet H3 (+ Postgres opcional) | En su propio repo |
 
-The schema below is kept inline so you can work without a network fetch. If it conflicts with the docs, the docs are authoritative.
+## Reglas
 
----
+1. **No escribas JavaScript aquí.** Si algo requiere cambiar el core, se hace
+   en un clon de `geo-agent` (ver
+   [docs/04](docs/04-instalacion-local.md#avanzado-probar-cambios-en-la-librería-geo-agent)).
+2. **No hagas commit de secretos.** `api_keys.txt`, `.env` y `config.json`
+   contienen o pueden contener claves. `.gitignore` los excluye; no lo
+   sobrescribas.
+3. **`index.html` siempre apunta al CDN con una versión fija** (tag o SHA),
+   igual en las cuatro URLs. Nunca `@main`, nunca `_core-app-test/` en un
+   commit. No edites a mano los hashes `integrity=`.
+4. **Verifica los IDs STAC; no los adivines.** `collection_id` debe ser
+   idéntico al `"id"` del JSON de la colección, y cada `assets[].id` una clave
+   real de `assets`. Comando en [docs/06 — A3](docs/06-agregar-datos.md#a3-verificar-los-ids-no-adivinar).
+5. **Revisa los impactos entre repos antes de cambiar algo.** El prompt y la
+   configuración mencionan tools, datasets y columnas del servidor MCP por
+   nombre, y nada lo valida automáticamente. Consulta la tabla de impactos de
+   [docs/09](docs/09-como-editar-los-repositorios.md#tabla-de-impactos-si-cambio-x-qué-más-cambio)
+   y actualiza también el documento de `docs/` correspondiente, la tabla de
+   versiones del README y `CHANGELOG.md`.
+6. **Sin credenciales, no improvises.** Si no tienes acceso a `kubectl`,
+   `git push` o a la base de datos, entrega los comandos exactos a la persona
+   en vez de buscar credenciales.
 
-## What you configure (and what you don't)
+## Los tres catálogos (la confusión más común)
 
-**You configure:** `layers-input.json` (which datasets to show and how), `system-prompt.md` (LLM persona and guidelines), and `k8s/` manifests if deploying to Kubernetes.
-
-**You do not write JavaScript.** The core map, chat, agent, and tool modules are loaded from the CDN. Do not create or modify JS files in a client app repo.
-
-### Writing the system prompt
-
-**Keep `system-prompt.md` lean.** The MCP query tool (`list_datasets`, `get_dataset`) already provides the agent with dataset titles, descriptions, column schemas, coded values, and exact S3 parquet paths at runtime. Do not duplicate any of this in the system prompt — it drifts out of sync and can contradict the tools.
-
-What **belongs** in `system-prompt.md`:
-- Domain-specific context the tools cannot provide (e.g., "this dataset has one row per funding transaction, not per site — deduplicate acres before summing")
-- Attribution and framing guidance (e.g., how to describe data sources to users)
-- Cross-dataset pitfalls (e.g., "Dataset A uses state abbreviations, Dataset B uses full names")
-- Map-vs-SQL decision guidance and interaction style
-- "Data tool, not advisor" guardrails if the agent should avoid giving policy opinions
-
-What **does not belong** in `system-prompt.md`:
-- Column listings or S3 paths (use `get_dataset` instead — direct the agent to call it)
-- Multiple SQL examples with hardcoded paths (these go stale and may contradict the MCP tool's own query optimization rules)
-- DuckDB configuration details (thread count, extensions)
-- Dataset descriptions that repeat what's in the STAC catalog
-
-Instead, add a "Discovering data" section directing the agent to call `list_datasets` and `get_dataset` before writing any SQL.
-
----
-
-## Branch and deployment workflow
-
-**`main` is the live branch.** The k8s Deployment defined in `k8s/deployment.yaml` clones from `main` at pod startup — whatever is on `main` is what runs in production.
-
-> ⚠️ **Read the Deployment name and namespace from `k8s/deployment.yaml` — never copy them from an example in this doc.** Every fork has its own name (the manifest's `metadata.name` / `metadata.namespace`). The commands below reference the manifest file directly (`-f k8s/deployment.yaml`) so you physically cannot restart the wrong app. If you must use `deployment/<name>` form, get `<name>` from the manifest first: `kubectl get -f k8s/deployment.yaml`.
-
-Workflow for testing CDN pin updates or config changes:
-1. Create a `test/` branch, make changes, verify jsDelivr serves the new SHA.
-2. Merge the `test/` branch to `main` (fast-forward is fine).
-3. Restart the deployment: `kubectl rollout restart -f k8s/deployment.yaml` (reads name + namespace from the manifest).
-
-Do **not** merge to main before verifying the CDN SHA is live — jsDelivr can take up to an hour to index a new tag.
-
----
-
-## Deployment
-
-Full guide: [boettiger-lab.github.io/geo-agent/docs/guide/deployment](https://boettiger-lab.github.io/geo-agent/docs/guide/deployment)
-
-**Read the sections below before fetching that URL** — they cover the two common k8s patterns. Fetch the docs only if you need details beyond what's here (e.g., GitHub Pages, Hugging Face Spaces, private data modules).
-
-> **If you lack credentials or permissions** to run `kubectl` or `git push`, do not attempt to discover or work around credentials. Instead, provide the user with the exact commands to run.
-
-### Public repo (k8s git-clone pattern)
-
-The pod's init container clones the GitHub repo at startup. **Push to GitHub first, then restart.**
-
-```bash
-git add <files> && git commit -m "<message>" && git push
-# name + namespace come from the manifest — do not hardcode them
-kubectl rollout restart -f k8s/deployment.yaml
-kubectl rollout status  -f k8s/deployment.yaml
-```
-
-Restarting without pushing first serves stale code.
-
-### Private repo (ConfigMap pattern)
-
-When the GitHub repo is private, the pod reads content from a k8s ConfigMap instead of git-cloning. **Never edit `k8s/content-configmap.yaml` directly** — it is generated from source files.
-
-```bash
-# 1. Edit source files (index.html, layers-input.json, system-prompt.md)
-# 2. Regenerate the ConfigMap
-bash scripts/generate-configmap.sh
-# 3. Apply and restart
-kubectl apply -f k8s/content-configmap.yaml
-kubectl rollout restart -f k8s/deployment.yaml
-kubectl rollout status  -f k8s/deployment.yaml
-# 4. Commit and push source files (not just the generated configmap)
-git add <source-files> k8s/content-configmap.yaml && git commit -m "<message>" && git push
-```
-
-The git push does **not** update running pods — step 3 does. Skipping `generate-configmap.sh` and re-applying serves the old ConfigMap.
-
-For private data modules (rclone sidecar, oauth2-proxy, private parquet credentials): [docs/guide/private-deployment](https://boettiger-lab.github.io/geo-agent/docs/guide/private-deployment)
-
-### CDN versioning
-
-`index.html` tracks `@main` by default:
-
-```html
-<script type="module" src="https://cdn.jsdelivr.net/gh/boettiger-lab/geo-agent@main/app/main.js"></script>
-```
-
-**When testing a geo-agent PR:** pin to the PR's HEAD commit hash, verify jsDelivr serves it, then return to `@main` when done:
-
-```bash
-# Get latest SHA from a PR
-gh pr view 166 --repo boettiger-lab/geo-agent --json headRefOid --jq '.headRefOid[:8]'
-
-# Verify jsDelivr serves it before deploying
-curl -sI https://cdn.jsdelivr.net/gh/boettiger-lab/geo-agent@<sha>/app/style.css | grep HTTP
-# Must return HTTP/2 200
-```
-
-Replace all three occurrences of the SHA in `index.html` (style.css, chat.css, sidebar.css, main.js), commit to `main`, and restart.
-
----
-
-## Full `layers-input.json` schema
-
-### Top-level fields
-
-| Field | Required | Type | Description |
+| Catálogo | Para qué | IDs de ejemplo | Tools |
 |---|---|---|---|
-| `catalog` | Yes | string | STAC catalog root URL |
-| `collections` | Yes | array | Collection specs (see below) |
-| `view` | No | object | `{ "center": [lon, lat], "zoom": z }` |
-| `titiler_url` | No | string | TiTiler server for COG rasters (default: `https://titiler.nrp-nautilus.io`) |
-| `mcp_url` | No | string | MCP/DuckDB server URL for SQL analytics |
-| `llm` | No | object | LLM config for user-provided key mode (see below) |
-| `welcome` | No | object | `{ "message": "...", "examples": ["...", "..."] }` |
+| STAC (`layers-input.json`) | Capas visuales del mapa | `Coberturas` | `list_datasets`, `get_schema`, `show_layer`… (locales) |
+| Parquet H3 (`data/` del MCP) | Cifras por SQL | `coberturas_h8`, `departamentos_h8` | `list_local_datasets`, `get_local_schema`, `query`… (MCP) |
+| PostgreSQL (opcional, `PG_DSN`) | Biodiversidad en cifras | tablas de `public` | `list_pg_tables`, `get_pg_schema`, `query_pg` (MCP) |
 
-> **Security note:** The public MCP server (`https://duckdb-mcp.nrp-nautilus.io/mcp`) is open — no auth token is required or set. The `mcp-data-server` supports optional bearer token auth: if `MCP_AUTH_TOKEN` is set in the server's environment it enforces auth on all requests; if unset, the server is open. The active deployment does not set `MCP_AUTH_TOKEN`, so no token is needed in client apps.
+Los IDs **no** coinciden entre catálogos. `get_stac_details` (MCP) empareja un
+ID STAC con los parquet cuyo nombre empieza igual.
 
-### Collection-level fields
+## `system-prompt.md`
 
-Each `collections` entry is a bare string (loads all visual assets) or an object:
+Mantenlo **corto y sin datos que las tools ya entregan**. Sí van: contexto de
+dominio, la regla de los catálogos, cuándo usar mapa o SQL, trampas entre
+datasets y estilo. No van: listas de columnas, rutas de parquet, ejemplos de
+SQL con rutas fijas ni descripciones que ya están en STAC. Detalle en
+[docs/05](docs/05-configuracion.md#system-promptmd).
 
-| Field | Type | Description |
-|---|---|---|
-| `collection_id` | string | **Must exactly match the `"id"` field in the STAC collection JSON** — not a label you invent. Verify before use (see below). |
-| `collection_url` | string | Direct STAC collection JSON URL — bypasses root catalog traversal |
-| `group` | string | Layer toggle group label |
-| `assets` | array | Asset selector (see below). Omit to load all visual assets. |
-| `display_name` | string | Override collection title in UI |
+## `layers-input.json`: errores que fallan en silencio
 
-### Asset config — vector / PMTiles
+- **`"layer_type": "line"` sobre polígonos** → no dibuja nada. Para contornos
+  usa `outline_style` + `"fill-opacity": 0`. `layer_type` solo para geometrías
+  de línea (`"line"`) o punto (`"circle"`).
+- **Filtros con sintaxis antigua** `["in", "campo", "a", "b"]` → se ignoran.
+  Usa `["match", ["get", "campo"], ["a", "b"], true, false]`.
+- **PMTiles sin `vector:layers`** en el asset STAC → la capa no se dibuja.
+- **`tooltip_fields` / `default_filter`** solo pueden usar atributos que
+  existan *dentro de las teselas*, que pueden ser menos que las columnas del
+  parquet.
+- **`catalog`** se descarga siempre al arrancar: si no responde (o es HTTP en
+  una página HTTPS), la app no carga.
 
-Each `assets` entry is a bare string (the STAC asset key) or a config object:
+Referencia completa de campos: [docs/05](docs/05-configuracion.md) y
+<https://boettiger-lab.github.io/geo-agent/docs/guide/configuration>.
 
-| Field | Type | Description |
-|---|---|---|
-| `id` | string | **Required.** STAC asset key (e.g., `"pmtiles"`) |
-| `alias` | string | Alternative layer ID — use to create two logical layers from one STAC asset with different filters |
-| `display_name` | string | Layer toggle label |
-| `visible` | boolean | Default visibility (default: `false`) |
-| `default_style` | object | MapLibre fill paint properties |
-| `outline_style` | object | MapLibre line paint for an auto-added outline layer |
-| `layer_type` | `"line"` or `"circle"` | `"line"` for LineString features; `"circle"` for Point features — see warning below |
-| `default_filter` | array | MapLibre filter expression at load time |
-| `tooltip_fields` | array | Property names shown on feature hover |
-| `group` | string | Override collection-level group for this layer |
+## Despliegue
 
-### Asset config — raster / COG
+- **GitHub Pages**: `.github/workflows/gh-pages.yml` publica `main`. Requiere
+  `mcp_url` y `catalog` en HTTPS y públicos.
+- **Kubernetes**: los manifiestos de `k8s/` son los de la plantilla (`padus`,
+  namespace `biodiversity`, repo de boettiger-lab) y **no están adaptados**.
+  No los apliques sin adaptarlos. Usa siempre
+  `kubectl … -f k8s/deployment.yaml`, nunca un nombre de deployment copiado de
+  un ejemplo.
+- **Actualizar el core**: verifica que jsDelivr sirva la versión
+  (`curl -sI …/main.js` → `HTTP/2 200`) antes de cambiarla en `index.html`.
 
-| Field | Type | Description |
-|---|---|---|
-| `id` | string | **Required.** STAC asset key |
-| `display_name` | string | Layer toggle label |
-| `visible` | boolean | Default visibility (default: `false`) |
-| `colormap` | string | TiTiler colormap name (e.g., `"reds"`, `"viridis"`) |
-| `rescale` | string | TiTiler min,max range (e.g., `"0,150"`) |
-| `legend_label` | string | Legend label |
-| `legend_type` | string | `"categorical"` to use STAC `classification:classes` colors |
+Detalle en [docs/07](docs/07-despliegue.md).
 
----
+## Desarrollo local
 
-## Critical: `layer_type` vs `outline_style`
-
-**Never use `"layer_type": "line"` to draw polygon outlines.** This tells the renderer the tile features are LineString geometries. On a polygon-feature PMTiles file, it causes MapLibre to silently render nothing.
-
-**To draw polygon boundaries without a fill**, use `outline_style` and set `fill-opacity: 0`:
-
-```json
-{
-    "id": "pmtiles",
-    "display_name": "District Boundaries",
-    "visible": true,
-    "default_style": {
-        "fill-color": "#000000",
-        "fill-opacity": 0
-    },
-    "outline_style": {
-        "line-color": "#1565C0",
-        "line-width": 1.5
-    }
-}
-```
-
-Only set `layer_type` when the tile features match the geometry type:
-- `"line"` — LineString/MultiLineString features (roads, rivers, transects)
-- `"circle"` — Point/MultiPoint features (observations, stations, events)
-
----
-
-## Finding collection IDs and asset IDs
-
-**Always fetch the STAC collection JSON and verify — never guess.** The `collection_id` must match the STAC `"id"` field exactly; a mismatch causes layers to silently not appear. Run this one-liner when you have the collection URL:
-
-### Nested / hierarchical collections
-
-Some catalog entries are **parent collections** that contain sub-collections as `"child"` links, not assets of their own. The framework only traverses **direct children of the root catalog** — it does not recurse into parent collections to find nested sub-collections.
-
-**Symptom:** you set a `collection_id` that exists in STAC but the layer never appears. The collection is a child of a parent collection, not of the root catalog.
-
-**Fix:** always inspect the `links` array of every collection you encounter, and use `collection_url` to point directly to the sub-collection JSON URL:
-
-```python
-import urllib.request, json
-url = "<parent_collection_url>"
-d = json.loads(urllib.request.urlopen(url).read())
-print("id:", d["id"])
-for l in d.get("links", []):
-    if l.get("rel") == "child":
-        print("  child:", l["href"], "|", l.get("title",""))
-```
-
-Then in `layers-input.json`, set both `collection_id` (the exact STAC `"id"`) and `collection_url` (the direct URL) so the framework bypasses root-catalog traversal:
-
-```json
-{
-    "collection_id": "pad-us-4.1-fee",
-    "collection_url": "https://s3-west.nrp-nautilus.io/public-padus/padus-4-1/fee/stac-collection.json",
-    "assets": [...]
-}
-```
+Todo se ejecuta dentro del ambiente `geoagent` (conda: `environment.yml`, o
+venv: `requirements.txt`, ambos en local-mcp-server). No instales paquetes en
+el Python del sistema ni en `base`.
 
 ```bash
-curl -s <collection_url> | python3 -c "
-import json, sys
-d = json.load(sys.stdin)
-print('collection_id:', d['id'])
-for k, v in d.get('assets', {}).items():
-    vl = v.get('vector:layers', 'MISSING')
-    print(f'  asset: {k}  type: {v.get(\"type\",\"\")}  vector:layers: {vl}')
-"
+conda activate geoagent           # o: source ../local-mcp-server/.venv/bin/activate
+# Servidor MCP (repo local-mcp-server)
+python -m geoagent_mcp            # http://127.0.0.1:8001/mcp
+# App (este repo, desde la raíz)
+python -m http.server 8000        # http://localhost:8000
 ```
 
-This also checks `vector:layers` on each PMTiles asset. If it shows `MISSING`, the STAC collection needs to be patched before the layer will render — the app falls back to the asset key as the source-layer name, which is almost always wrong.
-
-Alternatively, browse the catalog in STAC Browser:
-
-```
-https://radiantearth.github.io/stac-browser/#/external/s3-west.nrp-nautilus.io/public-data/stac/catalog.json
-```
-
-Open a collection → the collection `id` is shown at the top. Under **Assets**, the keys (e.g., `"pmtiles"`, `"v2-total-2024-cog"`) are the `id` values for asset entries. For PMTiles, the asset's `vector:layers` field lists internal layer names — the app reads this automatically, no manual config needed.
-
-### Verifying PMTiles fields for `tooltip_fields` and `default_filter`
-
-PMTiles tiles contain only a subset of the parquet columns — tippecanoe selects fields at tile-build time. **Do not assume field names from the STAC `table:columns` schema are available in the tiles.** Before setting `tooltip_fields` or `default_filter`, inspect the PMTiles metadata directly:
-
-```bash
-python3 -c "
-import urllib.request, struct, json
-url = '<pmtiles_url>'
-req = urllib.request.Request(url, headers={'Range': 'bytes=0-16383'})
-data = urllib.request.urlopen(req).read()
-off = struct.unpack_from('<Q', data, 24)[0]
-ln  = struct.unpack_from('<Q', data, 32)[0]
-req2 = urllib.request.Request(url, headers={'Range': f'bytes={off}-{off+ln-1}'})
-meta = json.loads(urllib.request.urlopen(req2).read())
-for layer in meta.get('vector_layers', []):
-    print('layer name:', layer['id'])
-    print('fields:', list(layer.get('fields', {}).keys()))
-"
-```
-
-The `vector_layers[].id` value is the internal layer name (must be present in `vector:layers` in the STAC asset). The `vector_layers[].fields` keys are the only field names valid for `tooltip_fields` and `default_filter`.
-
----
-
-## Troubleshooting: layer not appearing in the overlay list
-
-Two common causes:
-
-1. **`collection_id` mismatch** — the value in `layers-input.json` does not match the STAC collection's actual `"id"` field. Run the one-liner above and compare. The framework silently drops the collection if the IDs don't match.
-
-2. **Wrong source-layer name** — the `vector:layers` field in the STAC asset is missing or incorrect, so the app uses the asset key as the source-layer name and MapLibre finds no matching layer in the tiles. Check `vector:layers` with the one-liner above, and verify it matches the `vector_layers[].id` value from the PMTiles metadata script.
-
----
-
-## MapLibre filter syntax
-
-Use the modern `match` form for list membership:
-
-```json
-["match", ["get", "ColumnName"], ["value1", "value2"], true, false]
-```
-
-Do **not** use the legacy `["in", "ColumnName", "value1", "value2"]` form — it is silently ignored by current MapLibre.
-
----
-
-## LLM config (user-provided key mode)
-
-```json
-"llm": {
-    "user_provided": true,
-    "default_endpoint": "https://openrouter.ai/api/v1",
-    "models": [
-        { "value": "anthropic/claude-sonnet-4", "label": "Claude Sonnet" },
-        { "value": "google/gemini-2.5-flash",   "label": "Gemini Flash" }
-    ]
-}
-```
-
-Omit the `llm` block entirely for Kubernetes deployments where `config.json` is injected server-side.
+Guía completa con verificaciones: [docs/04](docs/04-instalacion-local.md).
